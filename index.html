@@ -158,7 +158,7 @@ const defaults=()=>Object.fromEntries([...INPUTS,...OPTS].map(x=>[x[0],x[2]]).co
 let S=Object.assign(defaults(),store.get('settings',{}));
 
 const TFS={'10m':{api:'10Min',ms:6e5,days:75},'30m':{api:'30Min',ms:18e5,days:200},'1H':{api:'30Min',ms:36e5,days:420},'D':{api:'1Day',ms:864e5,days:2200}};
-let symbol=store.get('symbol','SPY'), tf=store.get('tf','10m'), recent=store.get('recent',['SPY','QQQ','AAPL','NVDA','TSLA']);
+let symbol=store.get('symbol','SPY'), tf=store.get('tf','10m'), recent=store.get('recent',['SPY','QQQ','AAPL','NVDA','TSLA','MSFT','META','JPM','XOM']);
 let keys=store.get('keys',null), feed=store.get('feed','iex'), demo=!keys;
 let bars=[], I=null, loadSeq=0;
 
@@ -229,7 +229,12 @@ function trendColor(i){
 
 /* ============ data ============ */
 const nyFmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-function nyMinutes(t){const p=nyFmt.formatToParts(t);return +p.find(x=>x.type==='hour').value*60+ +p.find(x=>x.type==='minute').value}
+const nyOff=new Map();
+function nyMinutes(t){
+  const h=Math.floor(t/36e5);let o=nyOff.get(h);
+  if(o===undefined){const p=nyFmt.formatToParts(h*36e5),v=+p.find(x=>x.type==='hour').value*60+ +p.find(x=>x.type==='minute').value;o=(v-(h%24)*60+1440)%1440;nyOff.set(h,o)}
+  return (Math.floor(t/6e4)%1440+o)%1440;
+}
 
 function shape(raw,key=tf){
   let b=raw.map(x=>({t:Date.parse(x.t),o:x.o,h:x.h,l:x.l,c:x.c,v:x.v}));
@@ -379,7 +384,8 @@ new ResizeObserver(resize).observe($('wrap'));
 
 function niceStep(range,count){const raw=range/count,m=10**Math.floor(Math.log10(raw)),r=raw/m;return (r<1.5?1:r<3?2:r<7?5:10)*m}
 const fmtT=(t,full)=>new Intl.DateTimeFormat('en-US',Object.assign({timeZone:'America/New_York'},tf==='D'?{month:'short',day:'numeric',year:'2-digit'}:full?{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}:{hour:'numeric',minute:'2-digit'})).format(t);
-const fmtDay=t=>new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric'}).format(t);
+const dayLabel=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric'});
+const fmtDay=t=>dayLabel.format(t);
 
 function line(vals,color,width,alpha,a,b){
   ctx.globalAlpha=alpha;ctx.strokeStyle=color;ctx.lineWidth=width;ctx.lineJoin='round';
@@ -913,27 +919,44 @@ async function fetchMulti(syms,key,startMs){
 
 /* first scan downloads the history; later scans only download what is new */
 async function refresh(key,syms,progress){
-  const C=cache[key], start=Date.now()-SPAN[key]*864e5;
-  const groups=[syms.filter(s=>!C[s]),syms.filter(s=>C[s])];
-  for(const [g,group] of groups.entries()){
-    for(let i=0;i<group.length;i+=40){
-      const part=group.slice(i,i+40);
-      const from=g?Math.min(...part.map(s=>C[s].length?Date.parse(C[s][C[s].length-1].t):start))-TFS[key].ms:start;
+  const C=cache[key], start=Date.now()-SPAN[key]*864e5, jobs=[];
+  /* small batches for full history (many pages), big ones for updates */
+  for(const [cached,group,size] of [[false,syms.filter(s=>!C[s]),8],[true,syms.filter(s=>C[s]),40]])
+    for(let i=0;i<group.length;i+=size)jobs.push({cached,part:group.slice(i,i+size)});
+  let done=0;
+  const worker=async()=>{
+    for(let job;(job=jobs.shift());){
+      const {cached,part}=job;
+      const from=cached?Math.min(...part.map(s=>Date.parse(C[s][C[s].length-1].t)))-TFS[key].ms:start;
       let got;
-      try{got=await fetchMulti(part,key,from)}
+      try{got=await fetchMulti(part,key,Math.max(from,start))}
       catch(e){
         if(e.status!==400&&e.status!==422)throw e;
         got={}; /* one bad symbol rejects the whole batch: retry one at a time */
-        for(const s of part){try{Object.assign(got,await fetchMulti([s],key,from))}catch(x){if(x.status!==400&&x.status!==422)throw x}}
+        for(const s of part){try{Object.assign(got,await fetchMulti([s],key,Math.max(from,start)))}catch(x){if(x.status!==400&&x.status!==422)throw x}}
       }
       for(const s of part){
         const fresh=got[s]||[];
         if(!C[s]){if(fresh.length)C[s]=fresh}
         else if(fresh.length){const first=Date.parse(fresh[0].t);C[s]=C[s].filter(x=>{const t=Date.parse(x.t);return t<first&&t>=start}).concat(fresh)}
       }
-      progress(Math.min(i+40,group.length),group.length);
+      progress(done+=part.length);
     }
-  }
+  };
+  await Promise.all([worker(),worker(),worker(),worker()]);
+}
+
+/* keep downloaded bars for the rest of the day, so reopening the app only fetches new ones */
+function idb(mode,fn){
+  return new Promise(res=>{
+    try{
+      const o=indexedDB.open('tcc',1);
+      o.onupgradeneeded=()=>o.result.createObjectStore('bars');
+      o.onerror=()=>res(null);
+      o.onsuccess=()=>{const db=o.result,tx=db.transaction('bars',mode),q=fn(tx.objectStore('bars'));
+        tx.oncomplete=()=>{db.close();res(q.result)};tx.onerror=tx.onabort=()=>{db.close();res(null)}};
+    }catch(e){res(null)}
+  });
 }
 
 function evaluate(sym,raw10,raw30,closedOnly){
@@ -966,10 +989,17 @@ async function runScan(){
   scanning=true;$('scan').disabled=true;
   const isDemo=demo;
   try{
-    const tag=feed+isDemo;if(tag!==cacheTag){cache={'10m':{},'30m':{}};cacheTag=tag}
-    for(const key of ['10m','30m']){
-      if(isDemo){for(const s of syms)cache[key][s]=demoRaw(s,key)}
-      else await refresh(key,syms,(n,t)=>$('sStat').textContent=`Downloading ${key}: ${n}/${t}`);
+    const t0=Date.now(),today=dayF.format(t0);
+    const tag=feed+isDemo+today;
+    if(tag!==cacheTag){
+      const saved=isDemo?null:await idb('readonly',o=>o.get('scan'));
+      cache=saved&&saved.tag===tag?saved.cache:{'10m':{},'30m':{}};cacheTag=tag;
+    }
+    if(isDemo){for(const key of ['10m','30m'])for(const s of syms)cache[key][s]=demoRaw(s,key)}
+    else{
+      const got={'10m':0,'30m':0};
+      await Promise.all(['10m','30m'].map(key=>refresh(key,syms,n=>{got[key]=n;$('sStat').textContent=`Downloading ${got['10m']+got['30m']}/${syms.length*2}`})));
+      idb('readwrite',o=>o.put({tag,cache},'scan'));
     }
     const found=[];let noData=0;const closedOnly=$('closed').checked;
     for(let i=0;i<syms.length;i++){
@@ -980,7 +1010,7 @@ async function runScan(){
     }
     hits=found;
     const latest=found.length?Math.max(...found.map(h=>h.at)):0;
-    scanInfo=`${isDemo?'DEMO DATA · ':''}Scanned ${syms.length} at ${new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit'}).format(Date.now())}${latest?' · newest bar '+fmtDay(latest):''}${noData?' · '+noData+' without data':''}`;
+    scanInfo=`${isDemo?'DEMO DATA · ':''}Scanned ${syms.length} at ${new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit'}).format(Date.now())}${latest?' · newest bar '+fmtDay(latest):''}${noData?' · '+noData+' without data':''} · took ${((Date.now()-t0)/1000).toFixed(1)}s`;
     store.set('hits',hits);store.set('scanInfo',scanInfo);renderHits();
   }catch(e){$('sStat').textContent=(e instanceof TypeError?'Network request failed.':e.message)+(hits.length?' Showing the previous results.':'')}
   scanning=false;$('scan').disabled=false;
