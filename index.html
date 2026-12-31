@@ -57,6 +57,8 @@ canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;displa
 .hit small{color:var(--mute);grid-column:1/-1;white-space:normal}
 .up{color:#0f9d58}.dn{color:#e11d48}
 .chk{display:flex;gap:6px;align-items:center;font-size:13px}.chk input{width:20px;height:20px}
+#chips button.tr{background:var(--c);border-color:var(--c);color:#fff;font-weight:700}
+#chips button.on{outline:3px solid var(--text);outline-offset:-3px}
 #player{display:none}#player button{flex:none;min-width:44px;min-height:44px}
 #pInfo{flex:1;text-align:center;touch-action:none;line-height:1.25;border:1px dashed var(--line);border-radius:8px;padding:4px;min-width:0;min-height:44px;user-select:none;-webkit-user-select:none;font-size:12px}
 </style>
@@ -158,7 +160,7 @@ const defaults=()=>Object.fromEntries([...INPUTS,...OPTS].map(x=>[x[0],x[2]]).co
 let S=Object.assign(defaults(),store.get('settings',{}));
 
 const TFS={'10m':{api:'10Min',ms:6e5,days:75},'30m':{api:'30Min',ms:18e5,days:200},'1H':{api:'30Min',ms:36e5,days:420},'D':{api:'1Day',ms:864e5,days:2200}};
-let symbol=store.get('symbol','SPY'), tf=store.get('tf','10m'), recent=store.get('recent',['SPY','QQQ','AAPL','NVDA','TSLA','MSFT','META','JPM','XOM']);
+let symbol=store.get('symbol','SPY'), tf=store.get('tf','10m'), recent=store.get('recent',['SPY','QQQ','AAPL','NVDA','TSLA']);
 let keys=store.get('keys',null), feed=store.get('feed','iex'), demo=!keys;
 let bars=[], I=null, loadSeq=0;
 
@@ -815,9 +817,10 @@ function setSymbol(s){
 }
 function chips(){
   const c=$('chips');c.textContent='';
-  for(const s of player?playList():recent){
-    const b=button(c,s,'Load '+s,()=>{pause();setSymbol(s)}),h=player&&hits.find(x=>x.sym===s);
-    if(h)b.classList.add(h.dir===1?'up':'dn');
+  const w=symbols(),row=player?playList():w.includes(symbol)?w:[symbol,...w];
+  for(const s of row){
+    const b=button(c,s,'Load '+s,()=>{pause();setSymbol(s)}),t=trends[s];
+    if(t!==undefined){b.classList.add('tr');b.style.setProperty('--c',t===1?'#0f9d58':t===-1?'#e11d48':'#b97d00');b.title=b.ariaLabel=s+(t===1?' bullish':t===-1?' bearish':' mixed')}
     if(s===symbol){b.classList.add('on');c.scrollLeft=b.offsetLeft-c.clientWidth/2}
   }
   if(player)info();
@@ -894,7 +897,7 @@ if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catc
 const SPAN={'10m':30,'30m':70}; /* calendar days of history per scan */
 const DEF_LIST='SPY QQQ IWM AAPL ACN AMD AMZN ASTS AVGO BA BABA BAC BE CCJ CLOV CLSK COIN COST CRWD DELL ENPH FCX FSLR GOOG GOOGL HIMS HOOD IONQ IREN JMIA JNJ JPM KHC KMI KO KSS LLY LOW LULU LUV LVS LYFT MARA MBLY META MNDY MO MRK MRVL MSFT MU NFLX NVDA PLTR RIOT SMCI SOUN T TSLA UAL UBER UNH WMT XOM';
 let listText=store.get('list',DEF_LIST), hits=store.get('hits',[]), scanInfo=store.get('scanInfo',''), filt=store.get('filt',{dir:'all',strict:true,sort:'new'});
-let cache={'10m':{},'30m':{}}, cacheTag='', scanning=false, lastSlot=0;
+let trends=store.get('trends',{}), cache={'10m':{},'30m':{}}, cacheTag='', scanning=false, lastSlot=0;
 const symbols=()=>[...new Set(listText.toUpperCase().split(/[^A-Z0-9.]+/).filter(x=>/^[A-Z][A-Z0-9.]{0,9}$/.test(x)))];
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
@@ -965,6 +968,7 @@ function evaluate(sym,raw10,raw30,closedOnly){
   if(a.length<120||b.length<80)return null;
   const A=compute(a),B=compute(b),i=a.length-1,j=b.length-1,price=a[i].c;
   const dir=A.f.state[i];
+  trends[sym]=B.f.state[j]===dir?dir:0;
   if(B.f.state[j]!==dir)return null; /* 10m and 30m disagree */
   const side=(x,y)=>dir===1?x>y:x<y;
   const trendUp=bb=>{ /* Supertrend direction, same rule as the script */
@@ -1011,7 +1015,7 @@ async function runScan(){
     hits=found;
     const latest=found.length?Math.max(...found.map(h=>h.at)):0;
     scanInfo=`${isDemo?'DEMO DATA · ':''}Scanned ${syms.length} at ${new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit'}).format(Date.now())}${latest?' · newest bar '+fmtDay(latest):''}${noData?' · '+noData+' without data':''} · took ${((Date.now()-t0)/1000).toFixed(1)}s`;
-    store.set('hits',hits);store.set('scanInfo',scanInfo);renderHits();
+    store.set('trends',trends);store.set('hits',hits);store.set('scanInfo',scanInfo);renderHits();
   }catch(e){$('sStat').textContent=(e instanceof TypeError?'Network request failed.':e.message)+(hits.length?' Showing the previous results.':'')}
   scanning=false;$('scan').disabled=false;
 }
@@ -1033,7 +1037,7 @@ function renderHits(){
   }
   if(!rows.length&&hits.length)box.innerHTML='<p class="note" style="padding:12px">Nothing matches these filters.</p>';
   syncFilters();
-  if(player)chips();
+  chips();
 }
 const FILTERS=[['All','dir','all'],['▲ Bull','dir','1'],['▼ Bear','dir','-1'],['Clear only','strict',true],['EMA 200 side','ema',true],['Newest','sort','new'],['% move','sort','chg'],['A–Z','sort','az']];
 for(const[label_,k,v]of FILTERS)button($('filters'),label_,label_,()=>{filt[k]=k==='strict'||k==='ema'?!filt[k]:v;store.set('filt',filt);renderHits()}).style.flex='none';
@@ -1086,7 +1090,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
 function showTab(t){
   $('chartView').style.display=t==='chart'?'flex':'none';$('scanView').style.display=t==='scan'?'flex':'none';
   $('navChart').classList.toggle('on',t==='chart');$('navScan').classList.toggle('on',t==='scan');
-  if(t==='scan'){pause();renderHits()}else draw();
+  if(t==='scan'){pause();renderHits()}else{chips();draw()}
 }
 $('navChart').onclick=()=>showTab('chart');$('navScan').onclick=()=>showTab('scan');
 $('scan').onclick=runScan;$('settings2').onclick=openSheet;
