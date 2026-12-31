@@ -861,7 +861,7 @@ $('connect').onclick=()=>{
   if(!id||!sec)return alert('Enter both the Key ID and the Secret.');
   keys={id,sec};demo=false;store.set('remember',$('remember').checked);
   if($('remember').checked)store.set('keys',keys);else store.del('keys');
-  closeSheet();load();
+  closeSheet();load();runScan();
 };
 $('demo').onclick=()=>{demo=true;closeSheet();load()};
 $('forget').onclick=()=>{store.del('keys');keys=null;demo=true;$('kId').value=$('kSec').value='';closeSheet();load()};
@@ -1117,6 +1117,7 @@ $('install').onclick=async()=>{if(!installEvent)return;installEvent.prompt();awa
 /* ============ start ============ */
 $('sym').value=symbol;applyTheme();chips();syncTf();syncTools();resize();load();
 if(!keys)setTimeout(openSheet,300);
+runScan(); /* color the symbol row without pressing Scan */
 </script>
 </body>
 </html>
